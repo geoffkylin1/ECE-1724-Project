@@ -1,0 +1,122 @@
+import unittest
+
+import z3
+
+from specaudit import InputError, Limits, Problem, audit, repair
+from specaudit.evaluation import corpus, score_code, verify
+
+
+class TranslationTests(unittest.TestCase):
+    def test_branch_assignments_and_early_return(self):
+        problem = Problem.from_source(
+            "def f(x: int, flag: bool) -> int:\n"
+            "    if flag:\n        return 7\n"
+            "    if x < 0:\n        y = -x\n"
+            "    else:\n        y = x\n"
+            "    return y + 1",
+            post="result == (7 if flag else (x if x >= 0 else -x) + 1)")
+        self.assertIsNone(audit(problem, limits=Limits(program_size=1)).failure)
+
+    def test_python_signed_division_and_modulo(self):
+        for op in ("//", "%"):
+            problem = Problem.from_source(
+                f"def f(x: int, y: int) -> int:\n    return x {op} y", pre="y != 0")
+            for x, y in ((8, 3), (8, -3), (-8, 3), (-8, -3)):
+                self.assertTrue(problem.at(problem.reference.defined, {"x": x, "y": y}))
+                expected = x // y if op == "//" else x % y
+                self.assertEqual(problem.at(problem.reference.value, {"x": x, "y": y}), expected)
+            self.assertFalse(problem.at(problem.reference.defined, {"x": 1, "y": 0}))
+
+    def test_short_circuit_and_partial_returns(self):
+        source = "def f(x: int) -> bool:\n    if x != 0:\n        return 2 // x > 0"
+        self.assertEqual(audit(Problem.from_source(source)).failure.reason, "undefined_reference")
+        scoped = Problem.from_source(source, "x != 0", "x == 0 or result == (2 // x > 0)")
+        self.assertIsNone(audit(scoped, limits=Limits(program_size=1)).failure)
+        guard = Problem.from_source("def f(x: int) -> bool:\n    return x == 0 or 2 // x > 0")
+        self.assertTrue(guard.at(guard.reference.defined, {"x": 0}))
+
+    def test_unsupported_constructs_are_rejected(self):
+        for body in ("return abs(x)", "while True: pass", "return x and 2", "return True", "return x**2"):
+            with self.subTest(body=body), self.assertRaises(InputError):
+                Problem.from_source(f"def f(x: int) -> int:\n    {body}")
+
+
+class AuditTests(unittest.TestCase):
+    def test_invalid_reference_stops_before_synthesis(self):
+        problem = Problem.from_source("def f(x: int) -> int:\n    return x", post="result != 3")
+        report = repair(problem)
+        self.assertEqual(report.status, "invalid_reference")
+        self.assertEqual(report.failure.inputs, {"x": 3})
+        self.assertEqual(report.failure.reference_output, 3)
+        self.assertEqual(report.rounds, [])
+        self.assertEqual(report.metrics.program_candidates, 0)
+
+    def test_undefined_contracts_get_explicit_failures(self):
+        source = "def f(x: int) -> int:\n    return x"
+        pre = audit(Problem.from_source(source, "1 // x > 0")).failure
+        post = audit(Problem.from_source(source, post="1 // result > 0")).failure
+        self.assertEqual(pre.reason, "undefined_precondition")
+        self.assertEqual(post.reason, "undefined_postcondition")
+
+    def test_counterexample_guidance_reduces_solver_calls(self):
+        problem = Problem.from_source("def f(x: int) -> int:\n    return x + 1",
+                                      post="result == x + 1")
+        limits = Limits(program_size=3)
+        baseline, guided = (audit(problem, mode, limits) for mode in ("baseline", "cegis"))
+        self.assertEqual(baseline.status, "exhausted")
+        self.assertEqual(guided.status, "exhausted")
+        self.assertLess(guided.metrics.solver_calls, baseline.metrics.solver_calls)
+        self.assertGreater(guided.metrics.sample_rejections, 0)
+
+    def test_distinct_witnesses_are_proved_under_precondition(self):
+        problem = Problem.from_source("def f(x: int) -> int:\n    return 0", pre="x == 1")
+        report = audit(problem, limits=Limits(program_size=1, witnesses_per_round=8))
+        witnesses = report.rounds[0].witnesses
+        self.assertEqual(report.status, "exhausted")
+        self.assertEqual({w.alternative_output for w in witnesses}, {-1, 1, 2})
+        self.assertEqual(len(witnesses), 3)
+        self.assertGreater(report.metrics.equivalent_witnesses, 0)
+
+    def test_verified_repair_restores_bounded_determinism(self):
+        source = "def total(x: int, y: int) -> int:\n    return x + y"
+        problem = Problem.from_source(source, "x >= 0 and y >= 0", "result >= 0")
+        report = repair(problem, Limits(program_size=3))
+        strengthened = Problem.from_source(source, problem.pre_text, report.strengthened_postcondition)
+        false_positive = z3.And(strengthened.precondition.value, z3.Not(strengthened.accepts(strengthened.reference)))
+        self.assertEqual(verify(false_positive, 500), "proved")
+        self.assertEqual(report.status, "bounded_complete")
+        self.assertTrue(report.repairs)
+        self.assertFalse(report.rounds[-1].witnesses)
+
+    def test_iterative_conditional_repair(self):
+        source = "def f(flag: bool) -> int:\n    return 1 if flag else 0"
+        problem = Problem.from_source(source, post="0 <= result <= 1")
+        report = repair(problem, Limits(program_size=1, predicate_size=6))
+        self.assertEqual(report.status, "bounded_complete")
+        self.assertTrue(any("or" in step.predicate for step in report.repairs))
+        self.assertFalse(report.rounds[-1].witnesses)
+
+    def test_exhaustion_and_resource_limits_are_distinct(self):
+        problem = Problem.from_source("def f() -> int:\n    return 0", post="result == 0")
+        self.assertEqual(audit(problem, limits=Limits(program_size=1)).status, "exhausted")
+        self.assertEqual(audit(problem, limits=Limits(max_terms=1)).status, "term_limit")
+        self.assertEqual(audit(problem, limits=Limits(max_solver_calls=1)).status, "solver_call_limit")
+
+
+class EvaluationTests(unittest.TestCase):
+    def test_corpus_and_paired_scoring(self):
+        entries = corpus()
+        self.assertEqual(len(entries), 48)
+        common = {"case_id": "valid_quantity-2", "model": "test"}
+        original = {**common, "variant": "original", "source": "def f(qty: int) -> bool:\n    return False"}
+        repaired = {**common, "variant": "repaired",
+                    "source": "def f(qty: int) -> bool:\n    return 1 <= qty <= 10"}
+        report = score_code([original, repaired], entries)
+        self.assertEqual(report["improved"], 1)
+        self.assertEqual(report["summary"]["repaired"]["test_pass_rate"], 1)
+        with self.assertRaises(InputError):
+            score_code([original], entries)
+
+
+if __name__ == "__main__":
+    unittest.main()

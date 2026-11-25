@@ -1,0 +1,14 @@
+[
+  {
+    "case_id": "total-2",
+    "variant": "original",
+    "model": "Codex demonstration",
+    "source": "def total(x: int, y: int) -> int:\n    return 0"
+  },
+  {
+    "case_id": "total-2",
+    "variant": "repaired",
+    "model": "Codex demonstration",
+    "source": "def total(x: int, y: int) -> int:\n    return x + y"
+  }
+]

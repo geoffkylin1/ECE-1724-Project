@@ -1,0 +1,5 @@
+{
+  "source": "def absolute(x: int) -> int:\n    if x < 0:\n        return -x\n    return x",
+  "pre": "True",
+  "post": "result >= 0"
+}
