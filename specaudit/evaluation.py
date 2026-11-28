@@ -1,13 +1,13 @@
 """Reproducible benchmark and offline LLM experiment workflows."""
 
 import ast
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict
 
 import z3
 
 from .cases import Case, PRACTICAL, cases
-from .engine import audit, repair
+from .engine import audit, check_output_uniqueness, repair
 from .language import InputError, Problem, expression, parse
 
 
@@ -111,7 +111,7 @@ def benchmark_case(case, limits):
                                             limits.solver_timeout_ms))
         mutants = (held_out(problem, current, seen, case.family.mutants, limits.solver_timeout_ms)
                    if strategy == "extended_repair" and report.failure is None else [])
-        rows.append({
+        row = {
             "case": case.id, "category": case.category, "strategy": strategy, "status": report.status,
             **asdict(report.metrics),
             "witnesses": len(checks), "verified_witnesses": checks.count("proved"),
@@ -123,7 +123,15 @@ def benchmark_case(case, limits):
             "held_out_rejected_after": sum(m["strengthened"] == "counterexample" for m in mutants),
             "held_out_newly_rejected": sum(m["original"] == "proved" and m["strengthened"] == "counterexample"
                                           for m in mutants),
-        })
+        }
+        if strategy == "extended_repair":
+            original = check_output_uniqueness(problem, limits)
+            strengthened = original if current is problem else check_output_uniqueness(current, limits)
+            row["output_uniqueness"] = {
+                "original": asdict(original),
+                "strengthened": asdict(strengthened),
+            }
+        rows.append(row)
     return rows
 
 
@@ -152,6 +160,12 @@ def benchmark(entries, limits):
             "bounded_repair_rate": (sum(row["status"] == "bounded_complete" for row in repairable) / len(repairable)
                                     if repairable else None),
         }
+        if strategy == "extended_repair":
+            checks = [row["output_uniqueness"] for row in group]
+            summary[strategy]["output_uniqueness"] = {
+                variant: dict(Counter(check[variant]["status"] for check in checks))
+                for variant in ("original", "strengthened")
+            }
     return {"limits": asdict(limits), "summary": summary, "cases": rows}
 
 

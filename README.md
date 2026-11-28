@@ -14,6 +14,7 @@ python -m unittest discover -s tests -v
 
 specaudit audit examples/absolute.json
 specaudit repair examples/absolute.json
+specaudit check examples/absolute.json
 ```
 
 You can also use `python -m specaudit`. Input files are JSON objects with Python function source and Boolean expressions for `pre` and `post`. Both conditions default to `True`. The postcondition can refer to the function output as `result`.
@@ -52,6 +53,21 @@ Program terms are integer/Boolean expressions over inputs and literal terminals.
 The separate repair grammar compares `result` with integer expressions or Boolean conditions. It combines these relations with negation, conjunction, disjunction, and input-guarded implications. The search tests small predicates first and prefers the predicate that eliminates the most current alternatives. Every added condition has a Z3 proof that it holds for the reference throughout the precondition. The algorithm re-audits after each addition.
 
 `exhausted` means a complete audit of the bounded program grammar. Check its witness list to see what it found. `bounded_complete` means the final repair audit found no alternative in that bounded grammar. `no_repair` means the bounded predicate grammar yielded no useful repair for the current witnesses. Witness, term, predicate, round, call, and time limits, and Z3's `unknown`, have their own statuses. An interrupted run may still contain verified witnesses and repairs. No result establishes completeness for arbitrary Python.
+
+### Check output uniqueness
+
+`specaudit check` validates the reference implementation, then asks Z3
+whether the contract allows a different output for any legal input.
+The check does not depend on a program grammar or an expression size bound.
+
+- `unique` means the contract permits only the reference output for every legal input.
+- `non_unique` includes a legal input, the reference output, and a different output
+  that the contract permits.
+- `invalid_reference` reports a reference validation failure.
+- `solver_unknown` and `time_limit` mean the check was inconclusive.
+
+The `extended_repair` benchmark reports output uniqueness before and after repair.
+Its summary counts each status for the original and strengthened contracts.
 
 ## Evaluation
 

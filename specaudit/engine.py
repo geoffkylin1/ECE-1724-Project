@@ -7,7 +7,7 @@ from time import perf_counter
 import z3
 
 from .grammar import enumerate_terms
-from .language import InputError, Problem, Symbolic
+from .language import InputError, Problem, Symbolic, constant
 
 
 @dataclass(frozen=True)
@@ -91,6 +91,21 @@ class Failure:
 
 
 @dataclass(frozen=True)
+class OutputCounterexample:
+    inputs: dict[str, int | bool]
+    reference_output: int | bool
+    allowed_output: int | bool
+
+
+@dataclass(frozen=True)
+class OutputCheck:
+    status: str
+    counterexample: OutputCounterexample | None = None
+    failure: Failure | None = None
+    detail: str | None = None
+
+
+@dataclass(frozen=True)
 class Witness:
     expression: str
     size: int
@@ -150,6 +165,33 @@ def validate_reference(problem, budget):
     defined = problem.predicate_on(problem.postcondition.defined, problem.reference)
     reason = "false_postcondition" if problem.at(defined, inputs) else "undefined_postcondition"
     return Failure(inputs, reason, output)
+
+
+def check_output_uniqueness(problem: Problem, limits=Limits()):
+    """Check whether the contract admits a different output on any legal input."""
+    budget = Budget(limits)
+    try:
+        failure = validate_reference(problem, budget)
+        if failure is not None:
+            return OutputCheck("invalid_reference", failure=failure)
+
+        model = budget.counterexample(z3.And(
+            problem.precondition.value,
+            problem.postcondition.defined,
+            problem.postcondition.value,
+            problem.output != problem.reference.value,
+        ))
+        if model is None:
+            return OutputCheck("unique")
+
+        inputs = problem.model_input(model)
+        return OutputCheck("non_unique", counterexample=OutputCounterexample(
+            inputs,
+            problem.at(problem.reference.value, inputs),
+            constant(model.eval(problem.output, model_completion=True)),
+        ))
+    except StopSearch as exc:
+        return OutputCheck(exc.status, detail=exc.detail)
 
 
 def difference(problem, left, right, examples, budget):
