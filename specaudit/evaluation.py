@@ -1,7 +1,7 @@
 """Reproducible benchmark and offline LLM experiment workflows."""
 
 import ast
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import asdict
 
 import z3
@@ -160,6 +160,12 @@ def benchmark(entries, limits):
             "bounded_repair_rate": (sum(row["status"] == "bounded_complete" for row in repairable) / len(repairable)
                                     if repairable else None),
         }
+        if strategy == "extended_repair":
+            checks = [row["output_uniqueness"] for row in group]
+            summary[strategy]["output_uniqueness"] = {
+                variant: dict(Counter(check[variant]["status"] for check in checks))
+                for variant in ("original", "strengthened")
+            }
     return {"limits": asdict(limits), "summary": summary, "cases": rows}
 
 
