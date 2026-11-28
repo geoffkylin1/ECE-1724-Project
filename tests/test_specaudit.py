@@ -4,7 +4,7 @@ import z3
 
 from specaudit.engine import check_output_uniqueness
 from specaudit import InputError, Limits, Problem, audit, repair
-from specaudit.evaluation import corpus, score_code, verify
+from specaudit.evaluation import benchmark, corpus, score_code, verify
 
 
 class TranslationTests(unittest.TestCase):
@@ -131,7 +131,12 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(report["summary"]["repaired"]["test_pass_rate"], 1)
         with self.assertRaises(InputError):
             score_code([original], entries)
+    def test_benchmark_summarizes_output_uniqueness(self):
+        report = benchmark([corpus()["total-2"]], Limits(program_size=3))
+        summary = report["summary"]["extended_repair"]["output_uniqueness"]
 
+        self.assertEqual(summary["original"], {"non_unique": 1})
+        self.assertEqual(summary["strengthened"], {"unique": 1})
 
 if __name__ == "__main__":
     unittest.main()
