@@ -2,6 +2,7 @@ import unittest
 
 import z3
 
+from specaudit.engine import check_output_uniqueness
 from specaudit import InputError, Limits, Problem, audit, repair
 from specaudit.evaluation import corpus, score_code, verify
 
@@ -102,6 +103,20 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(audit(problem, limits=Limits(max_terms=1)).status, "term_limit")
         self.assertEqual(audit(problem, limits=Limits(max_solver_calls=1)).status, "solver_call_limit")
 
+class OutputUniquenessTests(unittest.TestCase):
+    def test_finds_wrong_output_beyond_bounded_search(self):
+        source = "def greater(x: int, y: int) -> int:\n    return x if x >= y else y"
+        problem = Problem.from_source(source, post="result >= x and result >= y")
+        limits = Limits(program_size=3)
+
+        self.assertEqual(repair(problem, limits).status, "bounded_complete")
+
+        report = check_output_uniqueness(problem, limits)
+        self.assertEqual(report.status, "non_unique")
+        witness = report.counterexample
+        self.assertIsNotNone(witness)
+        self.assertEqual(witness.reference_output, max(witness.inputs.values()))
+        self.assertGreater(witness.allowed_output, witness.reference_output)
 
 class EvaluationTests(unittest.TestCase):
     def test_corpus_and_paired_scoring(self):
