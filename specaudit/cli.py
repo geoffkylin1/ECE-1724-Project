@@ -6,7 +6,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from .engine import Limits, audit, repair
+from .engine import Limits, audit, check_output_uniqueness, repair
 from .evaluation import benchmark, code_prompts, corpus, score_code, spec_prompts
 from .language import InputError, Problem
 
@@ -71,7 +71,10 @@ def parser():
         if command == "audit":
             sub.add_argument("--mode", choices=("baseline", "cegis", "extended"), default="extended")
         add_limits(sub, Limits())
-
+    check = commands.add_parser("check", help="check whether a contract permits a wrong output")
+    check.add_argument("case", help="JSON file with source, pre and post")
+    check.add_argument("--timeout", type=float, default=Limits().timeout)
+    check.add_argument("--solver-timeout-ms", type=int, default=Limits().solver_timeout_ms)
     for command, help_ in (
         ("benchmark", "compare search and repair on the benchmark suite"),
         ("llm-code-prompts", "export paired implementation prompts for cases with repairs"),
@@ -92,7 +95,12 @@ def main(argv=None):
     args = parser().parse_args(argv)
     exit_code = 0
     try:
-        if args.command in ("audit", "repair"):
+        if args.command == "check":
+            limits = Limits(timeout=args.timeout, solver_timeout_ms=args.solver_timeout_ms)
+            report = check_output_uniqueness(load_problem(args.case), limits)
+            result = asdict(report)
+            exit_code = int(report.failure is not None)
+        elif args.command in ("audit", "repair"):
             problem, limits = load_problem(args.case), limits_from(args)
             report = audit(problem, args.mode, limits) if args.command == "audit" else repair(problem, limits)
             result = asdict(report)
