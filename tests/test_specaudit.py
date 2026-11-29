@@ -4,7 +4,8 @@ import z3
 
 from specaudit.engine import check_output_uniqueness
 from specaudit import InputError, Limits, Problem, audit, repair
-from specaudit.evaluation import benchmark, corpus, score_code, verify
+from specaudit.evaluation import benchmark, corpus, review_imported_spec, score_code, verify
+from specaudit.cases import PRACTICAL
 
 
 class TranslationTests(unittest.TestCase):
@@ -170,6 +171,19 @@ class ConsistencyTests(unittest.TestCase):
         trivial = check_staging("x >= 0", "x >= 0", "True", problem)
         self.assertEqual(trivial.status, "fail")
         self.assertTrue(trivial.detail["trivial_post"])
+
+
+class ImportedSpecReviewTests(unittest.TestCase):
+    def test_review_imported_spec_rejects_changed_precondition(self):
+        family = PRACTICAL[0]
+        report = review_imported_spec(family, "True", "result >= 0")
+        self.assertEqual(report["status"], "rejected")
+        self.assertIn("precondition_not_frozen", report["staging"]["detail"]["issues"])
+
+    def test_review_imported_spec_accepts_frozen_pre(self):
+        family = PRACTICAL[0]
+        report = review_imported_spec(family, family.pre, "result >= 0")
+        self.assertEqual(report["status"], "accepted")
 
 
 class EvaluationTests(unittest.TestCase):
