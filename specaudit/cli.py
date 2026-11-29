@@ -6,6 +6,7 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
+from .consistency import analyze_contract
 from .engine import Limits, audit, check_output_uniqueness, repair
 from .evaluation import benchmark, code_prompts, corpus, score_code, spec_prompts
 from .language import InputError, Problem
@@ -49,7 +50,26 @@ def load_problem(path):
     value = load_json(path)
     if not isinstance(value, dict) or "source" not in value:
         raise InputError(f"{path}: expected a JSON object with source, pre and post")
-    return Problem.from_source(value["source"], value.get("pre", "True"), value.get("post", "True"))
+    return Problem.from_source(value["source"], value.get("pre", "True"), value.get("post", "True")), value
+
+
+def parse_embedded_tests(value):
+    tests = value.get("tests", [])
+    mutants = value.get("mutants", [])
+    if tests is None:
+        tests = []
+    if mutants is None:
+        mutants = []
+    if not isinstance(tests, list) or not isinstance(mutants, list):
+        raise InputError("tests and mutants must be JSON arrays when present")
+    parsed = []
+    for item in tests:
+        if not (isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], (list, tuple))):
+            raise InputError("each test must be [[args...], expected]")
+        parsed.append((tuple(item[0]), item[1]))
+    if not all(isinstance(text, str) for text in mutants):
+        raise InputError("mutants must be an array of expression strings")
+    return parsed, mutants
 
 
 def selected(entries, ids):
@@ -75,6 +95,16 @@ def parser():
     check.add_argument("case", help="JSON file with source, pre and post")
     check.add_argument("--timeout", type=float, default=Limits().timeout)
     check.add_argument("--solver-timeout-ms", type=int, default=Limits().solver_timeout_ms)
+    consistency = commands.add_parser(
+        "consistency",
+        help="run positive, mutant, pin-down and staging checks on a contract",
+    )
+    consistency.add_argument("case", nargs="?", help="JSON file with source, pre and post")
+    consistency.add_argument("--case-id", help="benchmark case ID from the bundled corpus")
+    consistency.add_argument("--frozen-pre", help="frozen precondition for staging (default: case pre)")
+    consistency.add_argument("--proposed-pre", help="proposed precondition to stage-check")
+    consistency.add_argument("--proposed-post", help="proposed postcondition to stage-check")
+    add_limits(consistency, EVALUATION_LIMITS)
     for command, help_ in (
         ("benchmark", "compare search and repair on the benchmark suite"),
         ("llm-code-prompts", "export paired implementation prompts for cases with repairs"),
@@ -97,11 +127,37 @@ def main(argv=None):
     try:
         if args.command == "check":
             limits = Limits(timeout=args.timeout, solver_timeout_ms=args.solver_timeout_ms)
-            report = check_output_uniqueness(load_problem(args.case), limits)
+            problem, _ = load_problem(args.case)
+            report = check_output_uniqueness(problem, limits)
             result = asdict(report)
             exit_code = int(report.failure is not None)
+        elif args.command == "consistency":
+            if bool(args.case) == bool(args.case_id):
+                raise InputError("provide exactly one of a JSON case file or --case-id")
+            limits = limits_from(args)
+            if args.case_id:
+                entries = corpus()
+                if args.case_id not in entries:
+                    raise InputError(f"unknown benchmark case {args.case_id!r}")
+                case = entries[args.case_id]
+                problem = Problem.from_source(case.family.reference, case.family.pre, case.post)
+                tests, mutants = case.family.tests, case.family.mutants
+                frozen = args.frozen_pre or case.family.pre
+            else:
+                problem, raw = load_problem(args.case)
+                tests, mutants = parse_embedded_tests(raw)
+                frozen = args.frozen_pre or problem.pre_text
+            proposed_pre = args.proposed_pre if args.proposed_pre is not None else problem.pre_text
+            proposed_post = args.proposed_post if args.proposed_post is not None else problem.post_text
+            report = analyze_contract(
+                problem, tests=tests, mutants=mutants, limits=limits,
+                frozen_pre=frozen, proposed_pre=proposed_pre, proposed_post=proposed_post,
+            )
+            result = report.as_dict()
+            exit_code = int(not report.summary.get("ok", False))
         elif args.command in ("audit", "repair"):
-            problem, limits = load_problem(args.case), limits_from(args)
+            problem, _ = load_problem(args.case)
+            limits = limits_from(args)
             report = audit(problem, args.mode, limits) if args.command == "audit" else repair(problem, limits)
             result = asdict(report)
             exit_code = int(report.failure is not None)

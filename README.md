@@ -15,6 +15,8 @@ python -m unittest discover -s tests -v
 specaudit audit examples/absolute.json
 specaudit repair examples/absolute.json
 specaudit check examples/absolute.json
+specaudit consistency examples/absolute.json
+specaudit consistency --case-id absolute-2
 ```
 
 You can also use `python -m specaudit`. Input files are JSON objects with Python function source and Boolean expressions for `pre` and `post`. Both conditions default to `True`. The postcondition can refer to the function output as `result`.
@@ -68,6 +70,21 @@ The check does not depend on a program grammar or an expression size bound.
 
 The `extended_repair` benchmark reports output uniqueness before and after repair.
 Its summary counts each status for the original and strengthened contracts.
+
+### Consistency checks
+
+`specaudit consistency` runs independent checks that go beyond a single verifier
+acceptance or bounded CEGIS run:
+
+- `positive_tests`: the postcondition must accept reference outputs on held-out tests
+- `mutant_rejection`: incorrect variants that differ from the reference must not be admitted
+- `pin_down`: output uniqueness plus absence of bounded grammar witnesses
+- `staging`: freeze the precondition and reject trivial posts such as `True`
+
+Use a JSON case file, or `--case-id` to pull tests and mutants from the bundled corpus.
+Optional `--frozen-pre`, `--proposed-pre`, and `--proposed-post` stage-check an LLM-proposed
+contract without allowing a silent precondition change. The `extended_repair` benchmark
+records consistency for the original and strengthened contracts.
 
 ## Evaluation
 
