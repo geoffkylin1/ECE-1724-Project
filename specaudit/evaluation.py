@@ -6,10 +6,29 @@ from dataclasses import asdict
 
 import z3
 
-from .cases import Case, PRACTICAL, cases
-from .consistency import analyze_contract
-from .engine import audit, check_output_uniqueness, repair
+from .cases import Case, PRACTICAL, Family, cases
+from .consistency import analyze_contract, check_staging
+from .engine import Limits, audit, check_output_uniqueness, repair
 from .language import InputError, Problem, expression, parse
+
+
+def review_imported_spec(family: Family, pre: str, post: str, limits=Limits()):
+    """Stage-check an LLM-proposed contract against the frozen family precondition.
+
+    This is the first hook in the LLM import path: reject silent precondition
+    changes and trivial posts before the spec enters the corpus.
+    """
+    if not isinstance(pre, str) or not isinstance(post, str):
+        raise InputError("imported specs need string pre and post fields")
+    problem = Problem.from_source(family.reference, family.pre, post)
+    staging = check_staging(family.pre, pre, post, problem, limits.solver_timeout_ms)
+    return {
+        "status": "accepted" if staging.ok else "rejected",
+        "staging": asdict(staging),
+        "frozen_pre": family.pre,
+        "proposed_pre": pre,
+        "proposed_post": post,
+    }
 
 
 def verify(formula, timeout_ms):
