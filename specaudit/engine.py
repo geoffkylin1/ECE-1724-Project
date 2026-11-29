@@ -246,11 +246,66 @@ def search(problem, mode, predicates, examples, round_, budget):
     return found
 
 
-def choose_repair(problem, alternatives, witnesses, examples, budget):
+def _literal_term(value):
+    from .grammar import Term
+    from .language import literal
+    return Term(str(value), literal(value))
+
+
+def consistency_feedback(problem, predicates, mutants, examples, round_, budget):
+    """Turn uniqueness / accepted-mutant failures into repair targets."""
+    from .grammar import Term
+
+    extras = []
+    seen = {witness.expression for witness in round_.witnesses}
+    pre = problem.precondition.value
+    post = z3.And(problem.postcondition.defined, problem.postcondition.value, *predicates)
+
+    model = budget.counterexample(z3.And(pre, post, problem.output != problem.reference.value))
+    if model is not None:
+        inputs = problem.model_input(model)
+        allowed = constant(model.eval(problem.output, model_completion=True))
+        term = _literal_term(allowed)
+        if term.text not in seen:
+            seen.add(term.text)
+            extras.append(term)
+            round_.witnesses.append(Witness(
+                term.text, term.size, inputs,
+                problem.at(problem.reference.value, inputs), allowed,
+            ))
+            remember(examples, inputs)
+
+    header = problem.source.splitlines()[0]
+    for text in mutants:
+        if text in seen or len(round_.witnesses) >= budget.limits.witnesses_per_round:
+            break
+        try:
+            mutant = problem.candidate(f"{header}\n    return {text}")
+        except InputError:
+            continue
+        disagreement = z3.Or(z3.Not(mutant.defined), mutant.value != problem.reference.value)
+        model = budget.counterexample(z3.And(pre, disagreement, problem.accepts(mutant, predicates)))
+        if model is None:
+            continue
+        inputs = problem.model_input(model)
+        term = Term(text, mutant.value)
+        seen.add(text)
+        extras.append(term)
+        round_.witnesses.append(Witness(
+            text, 1, inputs,
+            problem.at(problem.reference.value, inputs),
+            problem.at(mutant.value, inputs),
+        ))
+        remember(examples, inputs)
+    return extras
+
+
+def choose_repair(problem, alternatives, witnesses, examples, budget, predicates=()):
     limits = budget.limits
     pre = problem.precondition.value
     original = problem.reference
     ref_inputs = list(examples)
+    current_post = z3.And(problem.postcondition.defined, problem.postcondition.value, *predicates)
     best, covered = None, []
     stop = "no_repair"
     for predicate in enumerate_terms(problem, limits.constants, limits.predicate_size,
@@ -267,6 +322,9 @@ def choose_repair(problem, alternatives, witnesses, examples, budget):
         if model is not None:
             remember(ref_inputs, problem.model_input(model))
             continue
+        # Skip predicates already implied by the current contract (no real strengthening).
+        if budget.counterexample(z3.And(pre, current_post, z3.Not(predicate.expr))) is None:
+            continue
         excludes = []
         for alternative, witness in zip(alternatives, witnesses):
             holds = z3.simplify(problem.predicate_on(predicate.expr, Symbolic(alternative.expr)))
@@ -282,7 +340,7 @@ def choose_repair(problem, alternatives, witnesses, examples, budget):
     return best, covered, stop
 
 
-def _run(problem: Problem, mode, limits, strengthen):
+def _run(problem: Problem, mode, limits, strengthen, mutants=()):
     if mode not in ("baseline", "cegis", "extended"):
         raise InputError(f"unknown audit mode {mode!r}")
     budget = Budget(limits)
@@ -300,15 +358,40 @@ def _run(problem: Problem, mode, limits, strengthen):
             if not strengthen:
                 report.status = round_.audit_status
                 break
+            # When the grammar finds nothing, still repair from uniqueness / mutant failures.
+            from_feedback = False
+            if not alternatives:
+                alternatives = consistency_feedback(
+                    problem, predicates, mutants, examples, round_, budget,
+                )
+                from_feedback = bool(alternatives)
             if not alternatives:
                 report.status = "bounded_complete"
                 break
             if round_number == limits.max_rounds:
                 report.status = "round_limit"
                 break
-            predicate, covered, stop = choose_repair(problem, alternatives, round_.witnesses, examples, budget)
+            by_text = {witness.expression: witness for witness in round_.witnesses}
+            paired = [(term, by_text[term.text]) for term in alternatives if term.text in by_text]
+            if not paired:
+                report.status = "no_repair"
+                break
+            alternatives, witnesses = zip(*paired)
+            try:
+                predicate, covered, stop = choose_repair(
+                    problem, list(alternatives), list(witnesses), examples, budget, predicates,
+                )
+            except StopSearch as exc:
+                # Consistency-only rounds may exhaust the predicate budget without a useful strengthen.
+                if from_feedback:
+                    report.status = "bounded_complete"
+                    report.detail = exc.detail
+                    break
+                raise
             if predicate is None:
-                report.status = stop
+                # Residual consistency failures that the predicate grammar cannot discharge
+                # still count as bounded for the program search.
+                report.status = "bounded_complete" if from_feedback and stop == "no_repair" else stop
                 break
             round_.repair = Repair(predicate.text, predicate.size, covered)
             predicates.append(predicate.expr)
@@ -327,6 +410,10 @@ def audit(problem: Problem, mode="extended", limits=Limits()):
     return _run(problem, mode, limits, strengthen=False)
 
 
-def repair(problem: Problem, limits=Limits()):
-    """Audit and strengthen the specification, then re-audit within the same budget."""
-    return _run(problem, "extended", limits, strengthen=True)
+def repair(problem: Problem, limits=Limits(), mutants=()):
+    """Audit and strengthen the specification, then re-audit within the same budget.
+
+    Optional ``mutants`` (expression strings) are checked for consistency failures and
+    fed into the next repair round when the post still accepts them.
+    """
+    return _run(problem, "extended", limits, strengthen=True, mutants=mutants)

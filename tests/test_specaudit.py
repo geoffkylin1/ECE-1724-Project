@@ -98,6 +98,15 @@ class AuditTests(unittest.TestCase):
         self.assertTrue(any("or" in step.predicate for step in report.repairs))
         self.assertFalse(report.rounds[-1].witnesses)
 
+    def test_consistency_feedback_repairs_beyond_grammar(self):
+        # Bad outputs sit outside the tiny program grammar; uniqueness still drives repair.
+        source = "def f(x: int) -> int:\n    return x"
+        problem = Problem.from_source(source, "True", "result == x or result == x + 1000")
+        report = repair(problem, Limits(program_size=2, predicate_size=4, max_rounds=3))
+        self.assertTrue(report.repairs)
+        strengthened = Problem.from_source(source, "True", report.strengthened_postcondition)
+        self.assertEqual(check_output_uniqueness(strengthened, Limits(program_size=2)).status, "unique")
+
     def test_exhaustion_and_resource_limits_are_distinct(self):
         problem = Problem.from_source("def f() -> int:\n    return 0", post="result == 0")
         self.assertEqual(audit(problem, limits=Limits(program_size=1)).status, "exhausted")

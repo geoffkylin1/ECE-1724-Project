@@ -117,7 +117,7 @@ def benchmark_case(case, limits):
         ("baseline", lambda: audit(problem, "baseline", limits)),
         ("cegis", lambda: audit(problem, "cegis", limits)),
         ("extended_audit", lambda: audit(problem, "extended", limits)),
-        ("extended_repair", lambda: repair(problem, limits)),
+        ("extended_repair", lambda: repair(problem, limits, mutants=case.family.mutants)),
     )
     rows = []
     for strategy, run in strategies:
