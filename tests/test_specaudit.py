@@ -185,6 +185,18 @@ class ImportedSpecReviewTests(unittest.TestCase):
         report = review_imported_spec(family, family.pre, "result >= 0")
         self.assertEqual(report["status"], "accepted")
 
+    def test_corpus_rejects_external_spec_with_changed_pre(self):
+        family = PRACTICAL[0]
+        name = family.reference.split("(")[0].removeprefix("def ")
+        with self.assertRaises(InputError):
+            corpus([{"id": name, "pre": "True", "post": "result >= 0"}])
+
+    def test_corpus_accepts_external_spec_with_frozen_pre(self):
+        family = PRACTICAL[0]
+        name = family.reference.split("(")[0].removeprefix("def ")
+        entries = corpus([{"id": name, "pre": family.pre, "post": "result >= 0"}])
+        self.assertIn(f"{name}-external", entries)
+
 
 class EvaluationTests(unittest.TestCase):
     def test_corpus_and_paired_scoring(self):
