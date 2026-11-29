@@ -135,7 +135,30 @@ class ConsistencyTests(unittest.TestCase):
         self.assertEqual(by_name["positive_tests"].status, "pass")
         self.assertEqual(by_name["mutant_rejection"].status, "fail")
         self.assertEqual(by_name["pin_down"].status, "fail")
+        self.assertEqual(by_name["spec_to_code"].status, "fail")
         self.assertEqual(by_name["staging"].status, "accepted")
+
+    def test_spec_to_code_finds_wrong_program_from_weak_post(self):
+        from specaudit.consistency import check_spec_to_code
+
+        source = "def absolute(x: int) -> int:\n    return x if x >= 0 else -x"
+        problem = Problem.from_source(source, post="result >= 0")
+        tests = (((-3,), 3), ((0,), 0), ((4,), 4))
+        report = check_spec_to_code(problem, tests, Limits(program_size=2))
+        self.assertEqual(report.status, "fail")
+        mismatch = report.detail["mismatch"]
+        self.assertIn("expression", mismatch)
+        self.assertTrue(mismatch["disagreements"])
+
+    def test_spec_to_code_passes_on_tight_post(self):
+        from specaudit.consistency import check_spec_to_code
+
+        problem = Problem.from_source("def identity(x: int) -> int:\n    return x", post="result == x")
+        tests = (((-2,), -2), ((0,), 0), ((5,), 5))
+        report = check_spec_to_code(problem, tests, Limits(program_size=2))
+        self.assertEqual(report.status, "pass")
+        self.assertGreaterEqual(report.detail["satisfying_programs"], 1)
+        self.assertEqual(report.detail["agreeing_on_tests"], report.detail["satisfying_programs"])
 
     def test_staging_rejects_changed_precondition_and_true_post(self):
         from specaudit.consistency import check_staging
