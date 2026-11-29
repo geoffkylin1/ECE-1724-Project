@@ -51,7 +51,7 @@ def practical_families():
     return {family.reference.split("(")[0].removeprefix("def "): family for family in PRACTICAL}
 
 
-def corpus(external=()):
+def corpus(external=(), limits=Limits()):
     entries = {case.id: case for case in cases()}
     practical = practical_families()
     for row in external:
@@ -61,8 +61,12 @@ def corpus(external=()):
         if not isinstance(name, str) or name not in practical:
             raise InputError(f"unknown specification prompt ID {name!r}")
         family = practical[name]
-        if not isinstance(post, str) or pre != family.pre:
-            raise InputError(f"{name}: preserve the supplied precondition and provide a postcondition string")
+        if not isinstance(post, str):
+            raise InputError(f"{name}: provide a postcondition string")
+        review = review_imported_spec(family, pre if isinstance(pre, str) else "", post, limits)
+        if review["status"] != "accepted":
+            issues = review["staging"]["detail"].get("issues", [])
+            raise InputError(f"{name}: imported spec failed staging ({', '.join(issues) or 'rejected'})")
         case = Case(f"{name}-external", "llm_generated", family, post)
         if case.id in entries:
             raise InputError(f"duplicate external specification {name!r}")
