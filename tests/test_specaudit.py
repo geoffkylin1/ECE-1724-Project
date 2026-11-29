@@ -209,6 +209,9 @@ class EvaluationTests(unittest.TestCase):
         report = score_code([original, repaired], entries)
         self.assertEqual(report["improved"], 1)
         self.assertEqual(report["summary"]["repaired"]["test_pass_rate"], 1)
+        self.assertIn("consistency", report)
+        self.assertIn("valid_quantity-2", report["consistency"])
+        self.assertIn("consistency_summary", report)
         with self.assertRaises(InputError):
             score_code([original], entries)
 

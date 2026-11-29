@@ -118,6 +118,7 @@ def parser():
     score = commands.add_parser("llm-score", help="score paired model implementations using independent test cases")
     score.add_argument("samples", help="JSON array with case_id, variant, source, model and optional sample number")
     score.add_argument("--llm-specs", help="same optional external-contract array used to prepare the prompts")
+    add_limits(score, EVALUATION_LIMITS)
     return cli
 
 
@@ -166,12 +167,12 @@ def main(argv=None):
         elif args.command == "cases":
             result = [{"id": case.id, "category": case.category} for case in corpus().values()]
         else:
-            entries = corpus(load_list(args.llm_specs) if args.llm_specs else ())
+            limits = limits_from(args)
+            entries = corpus(load_list(args.llm_specs) if args.llm_specs else (), limits)
             if args.command == "llm-score":
-                result = score_code(load_list(args.samples), entries)
+                result = score_code(load_list(args.samples), entries, limits)
             else:
                 group = selected(entries, args.case)
-                limits = limits_from(args)
                 result = benchmark(group, limits) if args.command == "benchmark" else code_prompts(group, limits)
     except InputError as exc:
         print(f"specaudit: {exc}", file=sys.stderr)
