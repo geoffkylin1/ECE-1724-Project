@@ -253,7 +253,25 @@ def code_prompts(entries, limits):
     return result
 
 
-def score_code(samples, entries):
+def audit_specs_for_entries(entries, limits=Limits()):
+    """Run consistency (including staging) on each case used by an LLM experiment."""
+    reports = {}
+    for case_id, case in entries.items():
+        problem = problem_for(case)
+        report = analyze_contract(
+            problem,
+            tests=case.family.tests,
+            mutants=case.family.mutants,
+            limits=limits,
+            frozen_pre=case.family.pre,
+            proposed_pre=case.family.pre,
+            proposed_post=case.post,
+        )
+        reports[case_id] = report.as_dict()
+    return reports
+
+
+def score_code(samples, entries, limits=Limits()):
     rows, pairs = [], defaultdict(dict)
     for sample in samples:
         if not isinstance(sample, dict):
@@ -292,5 +310,13 @@ def score_code(samples, entries):
         totals[variant] = {"passed_tests": passed, "total_tests": total, "test_pass_rate": passed / total,
                            "all_tests_pass": sum(row["passed"] == row["total"] for row in group)}
     changes = [pair["repaired"]["passed"] - pair["original"]["passed"] for pair in pairs.values()]
+    used_ids = sorted({row["case_id"] for row in rows})
+    consistency = audit_specs_for_entries({case_id: entries[case_id] for case_id in used_ids}, limits)
     return {"summary": totals, "pairs": len(changes), "improved": sum(n > 0 for n in changes),
-            "unchanged": changes.count(0), "regressed": sum(n < 0 for n in changes), "samples": rows}
+            "unchanged": changes.count(0), "regressed": sum(n < 0 for n in changes), "samples": rows,
+            "consistency": consistency,
+            "consistency_summary": {
+                "consistent": sum(report["status"] == "consistent" for report in consistency.values()),
+                "inconsistent": sum(report["status"] == "inconsistent" for report in consistency.values()),
+                "invalid_reference": sum(report["status"] == "invalid_reference" for report in consistency.values()),
+            }}
