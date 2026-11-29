@@ -172,6 +172,21 @@ class ConsistencyTests(unittest.TestCase):
         self.assertEqual(trivial.status, "fail")
         self.assertTrue(trivial.detail["trivial_post"])
 
+    def test_staging_detects_broader_escape_hatches(self):
+        from specaudit.consistency import check_staging
+
+        problem = Problem.from_source("def f(x: int) -> int:\n    return x", "x >= 0", "result == x")
+        ignores = check_staging("x >= 0", "x >= 0", "x >= 0", problem)
+        self.assertEqual(ignores.status, "fail")
+        self.assertIn("postcondition_ignores_result", ignores.detail["escape_hatches"])
+        tautology = check_staging("x >= 0", "x >= 0", "result == result", problem)
+        self.assertEqual(tautology.status, "fail")
+        self.assertTrue(tautology.detail["trivial_post"])
+        # Weak-but-meaningful posts stay accepted; independence is only a soft finding.
+        weak = check_staging("x >= 0", "x >= 0", "result >= 0", problem)
+        self.assertEqual(weak.status, "accepted")
+        self.assertIn("postcondition_result_independent", weak.detail["escape_hatches"])
+
 
 class ImportedSpecReviewTests(unittest.TestCase):
     def test_review_imported_spec_rejects_changed_precondition(self):
