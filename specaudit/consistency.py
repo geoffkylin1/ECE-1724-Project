@@ -12,8 +12,9 @@ from dataclasses import asdict, dataclass, field
 
 import z3
 
-from .engine import Budget, Limits, audit, check_output_uniqueness, validate_reference
-from .language import InputError, Problem, literal
+from .engine import Budget, Limits, StopSearch, audit, check_output_uniqueness, remember, validate_reference
+from .grammar import enumerate_terms
+from .language import InputError, Problem, Symbolic, literal
 
 
 @dataclass(frozen=True)
@@ -167,6 +168,99 @@ def check_pin_down(problem: Problem, limits=Limits()):
     }), uniqueness
 
 
+def check_spec_to_code(problem: Problem, tests, limits=Limits()):
+    """Clover-style pin-down: synthesize code from the spec alone, compare on tests.
+
+    Candidates are enumerated from the program grammar and kept only if they satisfy
+    the contract. If any such program disagrees with the reference expected output on
+    a held-out test, the specification does not pin down the intended behavior.
+    """
+    if not tests:
+        return CheckItem("spec_to_code", "skipped", {"reason": "no_tests"})
+
+    test_cases = []
+    for args, expected in tests:
+        inputs = dict(zip(problem.inputs, args))
+        if not problem.at(problem.precondition.defined, inputs):
+            return CheckItem("spec_to_code", "fail", {
+                "reason": "undefined_precondition_on_test",
+                "inputs": inputs,
+            })
+        if not problem.at(problem.precondition.value, inputs):
+            continue
+        test_cases.append((inputs, expected))
+    if not test_cases:
+        return CheckItem("spec_to_code", "skipped", {"reason": "no_tests_under_precondition"})
+
+    budget = Budget(limits)
+    examples = [inputs for inputs, _ in test_cases]
+    satisfying = 0
+    agreeing = 0
+    mismatch = None
+    stop_status = "exhausted"
+    try:
+        for term in enumerate_terms(
+            problem, limits.constants, limits.program_size, budget.charge_term, canonical=True,
+        ):
+            budget.metrics.program_candidates += 1
+            accepts = problem.accepts(Symbolic(term.expr))
+            if any(not problem.at(accepts, inputs) for inputs in examples):
+                budget.metrics.sample_rejections += 1
+                continue
+            model = budget.counterexample(z3.And(problem.precondition.value, z3.Not(accepts)))
+            if model is not None:
+                remember(examples, problem.model_input(model))
+                continue
+
+            satisfying += 1
+            disagreements = []
+            for inputs, expected in test_cases:
+                if not problem.at(Symbolic(term.expr).defined, inputs):
+                    disagreements.append({
+                        "inputs": inputs,
+                        "expected": expected,
+                        "reason": "undefined_on_test",
+                    })
+                    continue
+                got = problem.at(term.expr, inputs)
+                if got != expected:
+                    disagreements.append({
+                        "inputs": inputs,
+                        "expected": expected,
+                        "got": got,
+                    })
+            if disagreements:
+                mismatch = {
+                    "expression": term.text,
+                    "size": term.size,
+                    "disagreements": disagreements,
+                }
+                stop_status = "mismatch"
+                break
+            agreeing += 1
+    except StopSearch as exc:
+        stop_status = exc.status
+
+    if mismatch is not None:
+        return CheckItem("spec_to_code", "fail", {
+            "status": stop_status,
+            "satisfying_programs": satisfying,
+            "agreeing_on_tests": agreeing,
+            "mismatch": mismatch,
+            "metrics": asdict(budget.metrics),
+        })
+    if stop_status == "exhausted":
+        status = "pass"
+    else:
+        status = "unknown"
+    return CheckItem("spec_to_code", status, {
+        "status": stop_status,
+        "satisfying_programs": satisfying,
+        "agreeing_on_tests": agreeing,
+        "metrics": asdict(budget.metrics),
+    })
+
+
 def check_staging(frozen_pre: str, proposed_pre: str, proposed_post: str,
                   problem: Problem | None = None, timeout_ms=500):
     """Lightweight anti-cheat: freeze precondition; reject trivial posts."""
@@ -254,6 +348,7 @@ def analyze_contract(problem: Problem, tests=(), mutants=(), limits=Limits(),
     checks.append(check_mutants(problem, mutants, limits.solver_timeout_ms))
     pin_item, uniqueness = check_pin_down(problem, limits)
     checks.append(pin_item)
+    checks.append(check_spec_to_code(problem, tests, limits))
 
     if frozen_pre is not None and proposed_pre is not None and proposed_post is not None:
         checks.append(check_staging(frozen_pre, proposed_pre, proposed_post, problem, limits.solver_timeout_ms))
