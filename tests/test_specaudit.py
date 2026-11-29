@@ -249,6 +249,21 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(consistency["original"]["inconsistent"], 1)
         self.assertEqual(consistency["strengthened"]["consistent"], 1)
 
+    def test_benchmark_compares_llm_and_weakened_specs(self):
+        entries = corpus()
+        # One handwritten weak post and one bundled LLM-authored practical post.
+        report = benchmark(
+            [entries["absolute-2"], entries["shipping_fee-2"]],
+            Limits(program_size=3, predicate_size=5, timeout=4.0),
+        )
+        comparison = report["summary"]["extended_repair"]["spec_source_comparison"]
+        self.assertEqual(comparison["weakened"]["cases"], 1)
+        self.assertEqual(comparison["llm_generated"]["cases"], 1)
+        self.assertIn("consistency_rate", comparison["weakened"])
+        self.assertIn("consistency_rate", comparison["llm_generated"])
+        self.assertIsNotNone(comparison["llm_minus_weakened"])
+        self.assertIn("consistency_rate", comparison["llm_minus_weakened"])
+
 
 class HumanOutputTests(unittest.TestCase):
     def test_human_audit_mentions_wrong_program(self):

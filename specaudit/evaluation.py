@@ -214,7 +214,48 @@ def benchmark(entries, limits):
                 }
                 for variant in ("original", "strengthened")
             }
+            summary[strategy]["spec_source_comparison"] = _spec_source_comparison(group)
     return {"limits": asdict(limits), "summary": summary, "cases": rows}
+
+
+def _spec_source_comparison(rows):
+    """Compare handwritten weakened specs vs LLM-generated ones in the summary."""
+    buckets = {"weakened": [], "llm_generated": []}
+    for row in rows:
+        if row["category"] in buckets:
+            buckets[row["category"]].append(row)
+
+    def summarize(group):
+        if not group:
+            return {"cases": 0}
+        original = [row["consistency"]["original"]["status"] for row in group]
+        strengthened = [row["consistency"]["strengthened"]["status"] for row in group]
+        uniqueness = [row["output_uniqueness"]["original"]["status"] for row in group]
+        return {
+            "cases": len(group),
+            "consistency_rate": original.count("consistent") / len(group),
+            "inconsistency_rate": original.count("inconsistent") / len(group),
+            "unique_rate": uniqueness.count("unique") / len(group),
+            "strengthened_consistency_rate": strengthened.count("consistent") / len(group),
+            "avg_repair_count": sum(row["repair_count"] for row in group) / len(group),
+            "bounded_repair_rate": (
+                sum(row["status"] == "bounded_complete" for row in group) / len(group)
+            ),
+        }
+
+    weakened = summarize(buckets["weakened"])
+    llm = summarize(buckets["llm_generated"])
+    delta = None
+    if weakened["cases"] and llm["cases"]:
+        delta = {
+            "consistency_rate": llm["consistency_rate"] - weakened["consistency_rate"],
+            "unique_rate": llm["unique_rate"] - weakened["unique_rate"],
+            "avg_repair_count": llm["avg_repair_count"] - weakened["avg_repair_count"],
+            "strengthened_consistency_rate": (
+                llm["strengthened_consistency_rate"] - weakened["strengthened_consistency_rate"]
+            ),
+        }
+    return {"weakened": weakened, "llm_generated": llm, "llm_minus_weakened": delta}
 
 
 def spec_prompts():
