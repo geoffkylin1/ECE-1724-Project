@@ -9,6 +9,7 @@ from pathlib import Path
 from .consistency import analyze_contract
 from .engine import Limits, audit, check_output_uniqueness, repair
 from .evaluation import benchmark, code_prompts, corpus, score_code, spec_prompts
+from .human import format_human
 from .language import InputError, Problem
 
 
@@ -81,6 +82,14 @@ def selected(entries, ids):
     return list(entries.values())
 
 
+def add_human_flag(sub):
+    sub.add_argument(
+        "--human",
+        action="store_true",
+        help="print a plain-language summary instead of JSON",
+    )
+
+
 def parser():
     cli = argparse.ArgumentParser(description="Audit and repair specifications for loop-free Python")
     commands = cli.add_subparsers(dest="command", required=True)
@@ -90,11 +99,13 @@ def parser():
         sub.add_argument("case", help="JSON file with source, pre and post")
         if command == "audit":
             sub.add_argument("--mode", choices=("baseline", "cegis", "extended"), default="extended")
+        add_human_flag(sub)
         add_limits(sub, Limits())
     check = commands.add_parser("check", help="check whether a contract permits a wrong output")
     check.add_argument("case", help="JSON file with source, pre and post")
     check.add_argument("--timeout", type=float, default=Limits().timeout)
     check.add_argument("--solver-timeout-ms", type=int, default=Limits().solver_timeout_ms)
+    add_human_flag(check)
     consistency = commands.add_parser(
         "consistency",
         help="run positive, mutant, pin-down and staging checks on a contract",
@@ -104,6 +115,7 @@ def parser():
     consistency.add_argument("--frozen-pre", help="frozen precondition for staging (default: case pre)")
     consistency.add_argument("--proposed-pre", help="proposed precondition to stage-check")
     consistency.add_argument("--proposed-post", help="proposed postcondition to stage-check")
+    add_human_flag(consistency)
     add_limits(consistency, EVALUATION_LIMITS)
     for command, help_ in (
         ("benchmark", "compare search and repair on the benchmark suite"),
@@ -177,5 +189,16 @@ def main(argv=None):
     except InputError as exc:
         print(f"specaudit: {exc}", file=sys.stderr)
         return 2
-    print(json.dumps(result, indent=2, allow_nan=False))
+    if getattr(args, "human", False):
+        text = format_human(args.command, result)
+        if text is None:
+            print(
+                f"specaudit: --human is not supported for {args.command}; printing JSON instead",
+                file=sys.stderr,
+            )
+            print(json.dumps(result, indent=2, allow_nan=False))
+        else:
+            print(text)
+    else:
+        print(json.dumps(result, indent=2, allow_nan=False))
     return exit_code
