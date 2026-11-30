@@ -7,6 +7,7 @@ from dataclasses import asdict
 import z3
 
 from .cases import Case, PRACTICAL, cases
+from .consistency import analyze_contract
 from .engine import audit, check_output_uniqueness, repair
 from .language import InputError, Problem, expression, parse
 
@@ -131,6 +132,21 @@ def benchmark_case(case, limits):
                 "original": asdict(original),
                 "strengthened": asdict(strengthened),
             }
+            original_consistency = analyze_contract(
+                problem, tests=case.family.tests, mutants=case.family.mutants, limits=limits,
+                frozen_pre=case.family.pre, proposed_pre=problem.pre_text, proposed_post=problem.post_text,
+            )
+            strengthened_consistency = (
+                original_consistency if current is problem
+                else analyze_contract(
+                    current, tests=case.family.tests, mutants=case.family.mutants, limits=limits,
+                    frozen_pre=case.family.pre, proposed_pre=current.pre_text, proposed_post=current.post_text,
+                )
+            )
+            row["consistency"] = {
+                "original": original_consistency.as_dict(),
+                "strengthened": strengthened_consistency.as_dict(),
+            }
         rows.append(row)
     return rows
 
@@ -164,6 +180,15 @@ def benchmark(entries, limits):
             checks = [row["output_uniqueness"] for row in group]
             summary[strategy]["output_uniqueness"] = {
                 variant: dict(Counter(check[variant]["status"] for check in checks))
+                for variant in ("original", "strengthened")
+            }
+            consistency = [row["consistency"] for row in group]
+            summary[strategy]["consistency"] = {
+                variant: {
+                    "consistent": sum(item[variant]["status"] == "consistent" for item in consistency),
+                    "inconsistent": sum(item[variant]["status"] == "inconsistent" for item in consistency),
+                    "invalid_reference": sum(item[variant]["status"] == "invalid_reference" for item in consistency),
+                }
                 for variant in ("original", "strengthened")
             }
     return {"limits": asdict(limits), "summary": summary, "cases": rows}

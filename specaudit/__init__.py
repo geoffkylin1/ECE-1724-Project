@@ -1,6 +1,15 @@
 """Audit and strengthen specifications for loop-free Python functions."""
 
-from .engine import Limits, audit, repair
+from .consistency import analyze_contract
+from .engine import Limits, audit, check_output_uniqueness, repair
 from .language import InputError, Problem
 
-__all__ = ["InputError", "Limits", "Problem", "audit", "repair"]
+__all__ = [
+    "InputError",
+    "Limits",
+    "Problem",
+    "analyze_contract",
+    "audit",
+    "check_output_uniqueness",
+    "repair",
+]

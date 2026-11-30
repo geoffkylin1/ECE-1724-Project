@@ -118,6 +118,37 @@ class OutputUniquenessTests(unittest.TestCase):
         self.assertEqual(witness.reference_output, max(witness.inputs.values()))
         self.assertGreater(witness.allowed_output, witness.reference_output)
 
+class ConsistencyTests(unittest.TestCase):
+    def test_weak_contract_fails_consistency(self):
+        from specaudit.consistency import analyze_contract
+
+        source = "def absolute(x: int) -> int:\n    return x if x >= 0 else -x"
+        problem = Problem.from_source(source, post="result >= 0")
+        tests = (((-3,), 3), ((0,), 0), ((4,), 4))
+        mutants = ("x if x >= 0 else 1 - x", "0")
+        report = analyze_contract(
+            problem, tests=tests, mutants=mutants, limits=Limits(program_size=3),
+            frozen_pre="True", proposed_pre="True", proposed_post="result >= 0",
+        )
+        self.assertEqual(report.status, "inconsistent")
+        by_name = {item.name: item for item in report.checks}
+        self.assertEqual(by_name["positive_tests"].status, "pass")
+        self.assertEqual(by_name["mutant_rejection"].status, "fail")
+        self.assertEqual(by_name["pin_down"].status, "fail")
+        self.assertEqual(by_name["staging"].status, "accepted")
+
+    def test_staging_rejects_changed_precondition_and_true_post(self):
+        from specaudit.consistency import check_staging
+
+        problem = Problem.from_source("def f(x: int) -> int:\n    return x", "x >= 0", "result == x")
+        changed = check_staging("x >= 0", "True", "result == x", problem)
+        self.assertEqual(changed.status, "fail")
+        self.assertIn("precondition_not_frozen", changed.detail["issues"])
+        trivial = check_staging("x >= 0", "x >= 0", "True", problem)
+        self.assertEqual(trivial.status, "fail")
+        self.assertTrue(trivial.detail["trivial_post"])
+
+
 class EvaluationTests(unittest.TestCase):
     def test_corpus_and_paired_scoring(self):
         entries = corpus()
@@ -131,12 +162,17 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(report["summary"]["repaired"]["test_pass_rate"], 1)
         with self.assertRaises(InputError):
             score_code([original], entries)
+
     def test_benchmark_summarizes_output_uniqueness(self):
         report = benchmark([corpus()["total-2"]], Limits(program_size=3))
         summary = report["summary"]["extended_repair"]["output_uniqueness"]
 
         self.assertEqual(summary["original"], {"non_unique": 1})
         self.assertEqual(summary["strengthened"], {"unique": 1})
+        consistency = report["summary"]["extended_repair"]["consistency"]
+        self.assertEqual(consistency["original"]["inconsistent"], 1)
+        self.assertEqual(consistency["strengthened"]["consistent"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
