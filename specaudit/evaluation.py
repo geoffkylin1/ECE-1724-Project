@@ -6,10 +6,29 @@ from dataclasses import asdict
 
 import z3
 
-from .cases import Case, PRACTICAL, cases
-from .consistency import analyze_contract
-from .engine import audit, check_output_uniqueness, repair
+from .cases import Case, PRACTICAL, Family, cases
+from .consistency import analyze_contract, check_staging
+from .engine import Limits, audit, check_output_uniqueness, repair
 from .language import InputError, Problem, expression, parse
+
+
+def review_imported_spec(family: Family, pre: str, post: str, limits=Limits()):
+    """Stage-check an LLM-proposed contract against the frozen family precondition.
+
+    This is the first hook in the LLM import path: reject silent precondition
+    changes and trivial posts before the spec enters the corpus.
+    """
+    if not isinstance(pre, str) or not isinstance(post, str):
+        raise InputError("imported specs need string pre and post fields")
+    problem = Problem.from_source(family.reference, family.pre, post)
+    staging = check_staging(family.pre, pre, post, problem, limits.solver_timeout_ms)
+    return {
+        "status": "accepted" if staging.ok else "rejected",
+        "staging": asdict(staging),
+        "frozen_pre": family.pre,
+        "proposed_pre": pre,
+        "proposed_post": post,
+    }
 
 
 def verify(formula, timeout_ms):
@@ -32,7 +51,7 @@ def practical_families():
     return {family.reference.split("(")[0].removeprefix("def "): family for family in PRACTICAL}
 
 
-def corpus(external=()):
+def corpus(external=(), limits=Limits()):
     entries = {case.id: case for case in cases()}
     practical = practical_families()
     for row in external:
@@ -42,8 +61,12 @@ def corpus(external=()):
         if not isinstance(name, str) or name not in practical:
             raise InputError(f"unknown specification prompt ID {name!r}")
         family = practical[name]
-        if not isinstance(post, str) or pre != family.pre:
-            raise InputError(f"{name}: preserve the supplied precondition and provide a postcondition string")
+        if not isinstance(post, str):
+            raise InputError(f"{name}: provide a postcondition string")
+        review = review_imported_spec(family, pre if isinstance(pre, str) else "", post, limits)
+        if review["status"] != "accepted":
+            issues = review["staging"]["detail"].get("issues", [])
+            raise InputError(f"{name}: imported spec failed staging ({', '.join(issues) or 'rejected'})")
         case = Case(f"{name}-external", "llm_generated", family, post)
         if case.id in entries:
             raise InputError(f"duplicate external specification {name!r}")
@@ -230,7 +253,25 @@ def code_prompts(entries, limits):
     return result
 
 
-def score_code(samples, entries):
+def audit_specs_for_entries(entries, limits=Limits()):
+    """Run consistency (including staging) on each case used by an LLM experiment."""
+    reports = {}
+    for case_id, case in entries.items():
+        problem = problem_for(case)
+        report = analyze_contract(
+            problem,
+            tests=case.family.tests,
+            mutants=case.family.mutants,
+            limits=limits,
+            frozen_pre=case.family.pre,
+            proposed_pre=case.family.pre,
+            proposed_post=case.post,
+        )
+        reports[case_id] = report.as_dict()
+    return reports
+
+
+def score_code(samples, entries, limits=Limits()):
     rows, pairs = [], defaultdict(dict)
     for sample in samples:
         if not isinstance(sample, dict):
@@ -269,5 +310,13 @@ def score_code(samples, entries):
         totals[variant] = {"passed_tests": passed, "total_tests": total, "test_pass_rate": passed / total,
                            "all_tests_pass": sum(row["passed"] == row["total"] for row in group)}
     changes = [pair["repaired"]["passed"] - pair["original"]["passed"] for pair in pairs.values()]
+    used_ids = sorted({row["case_id"] for row in rows})
+    consistency = audit_specs_for_entries({case_id: entries[case_id] for case_id in used_ids}, limits)
     return {"summary": totals, "pairs": len(changes), "improved": sum(n > 0 for n in changes),
-            "unchanged": changes.count(0), "regressed": sum(n < 0 for n in changes), "samples": rows}
+            "unchanged": changes.count(0), "regressed": sum(n < 0 for n in changes), "samples": rows,
+            "consistency": consistency,
+            "consistency_summary": {
+                "consistent": sum(report["status"] == "consistent" for report in consistency.values()),
+                "inconsistent": sum(report["status"] == "inconsistent" for report in consistency.values()),
+                "invalid_reference": sum(report["status"] == "invalid_reference" for report in consistency.values()),
+            }}

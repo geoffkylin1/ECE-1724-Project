@@ -4,7 +4,8 @@ import z3
 
 from specaudit.engine import check_output_uniqueness
 from specaudit import InputError, Limits, Problem, audit, repair
-from specaudit.evaluation import benchmark, corpus, score_code, verify
+from specaudit.evaluation import benchmark, corpus, review_imported_spec, score_code, verify
+from specaudit.cases import PRACTICAL
 
 
 class TranslationTests(unittest.TestCase):
@@ -172,6 +173,31 @@ class ConsistencyTests(unittest.TestCase):
         self.assertTrue(trivial.detail["trivial_post"])
 
 
+class ImportedSpecReviewTests(unittest.TestCase):
+    def test_review_imported_spec_rejects_changed_precondition(self):
+        family = PRACTICAL[0]
+        report = review_imported_spec(family, "True", "result >= 0")
+        self.assertEqual(report["status"], "rejected")
+        self.assertIn("precondition_not_frozen", report["staging"]["detail"]["issues"])
+
+    def test_review_imported_spec_accepts_frozen_pre(self):
+        family = PRACTICAL[0]
+        report = review_imported_spec(family, family.pre, "result >= 0")
+        self.assertEqual(report["status"], "accepted")
+
+    def test_corpus_rejects_external_spec_with_changed_pre(self):
+        family = PRACTICAL[0]
+        name = family.reference.split("(")[0].removeprefix("def ")
+        with self.assertRaises(InputError):
+            corpus([{"id": name, "pre": "True", "post": "result >= 0"}])
+
+    def test_corpus_accepts_external_spec_with_frozen_pre(self):
+        family = PRACTICAL[0]
+        name = family.reference.split("(")[0].removeprefix("def ")
+        entries = corpus([{"id": name, "pre": family.pre, "post": "result >= 0"}])
+        self.assertIn(f"{name}-external", entries)
+
+
 class EvaluationTests(unittest.TestCase):
     def test_corpus_and_paired_scoring(self):
         entries = corpus()
@@ -183,6 +209,9 @@ class EvaluationTests(unittest.TestCase):
         report = score_code([original, repaired], entries)
         self.assertEqual(report["improved"], 1)
         self.assertEqual(report["summary"]["repaired"]["test_pass_rate"], 1)
+        self.assertIn("consistency", report)
+        self.assertIn("valid_quantity-2", report["consistency"])
+        self.assertIn("consistency_summary", report)
         with self.assertRaises(InputError):
             score_code([original], entries)
 
