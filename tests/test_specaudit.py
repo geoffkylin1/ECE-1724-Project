@@ -265,5 +265,34 @@ class EvaluationTests(unittest.TestCase):
         self.assertIn("consistency_rate", comparison["llm_minus_weakened"])
 
 
+class HumanOutputTests(unittest.TestCase):
+    def test_human_audit_mentions_wrong_program(self):
+        from dataclasses import asdict
+        from specaudit.human import format_human
+
+        problem = Problem.from_source(
+            "def absolute(x: int) -> int:\n    return x if x >= 0 else -x",
+            "True",
+            "result >= 0",
+        )
+        report = asdict(audit(problem, limits=Limits(program_size=3)))
+        text = format_human("audit", report)
+        self.assertIn("alternative: return 0", text)
+        self.assertIn("too loose", text)
+
+    def test_cli_human_flag_prints_plain_language(self):
+        import io
+        from contextlib import redirect_stdout
+        from specaudit.cli import main
+
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            code = main(["audit", "examples/absolute.json", "--human", "--program-size", "3"])
+        self.assertEqual(code, 0)
+        text = buffer.getvalue()
+        self.assertIn("SpecAudit audit", text)
+        self.assertNotIn('"rounds"', text)
+
+
 if __name__ == "__main__":
     unittest.main()
