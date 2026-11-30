@@ -98,6 +98,15 @@ class AuditTests(unittest.TestCase):
         self.assertTrue(any("or" in step.predicate for step in report.repairs))
         self.assertFalse(report.rounds[-1].witnesses)
 
+    def test_consistency_feedback_repairs_beyond_grammar(self):
+        # Bad outputs sit outside the tiny program grammar; uniqueness still drives repair.
+        source = "def f(x: int) -> int:\n    return x"
+        problem = Problem.from_source(source, "True", "result == x or result == x + 1000")
+        report = repair(problem, Limits(program_size=2, predicate_size=4, max_rounds=3))
+        self.assertTrue(report.repairs)
+        strengthened = Problem.from_source(source, "True", report.strengthened_postcondition)
+        self.assertEqual(check_output_uniqueness(strengthened, Limits(program_size=2)).status, "unique")
+
     def test_exhaustion_and_resource_limits_are_distinct(self):
         problem = Problem.from_source("def f() -> int:\n    return 0", post="result == 0")
         self.assertEqual(audit(problem, limits=Limits(program_size=1)).status, "exhausted")
@@ -172,6 +181,21 @@ class ConsistencyTests(unittest.TestCase):
         self.assertEqual(trivial.status, "fail")
         self.assertTrue(trivial.detail["trivial_post"])
 
+    def test_staging_detects_broader_escape_hatches(self):
+        from specaudit.consistency import check_staging
+
+        problem = Problem.from_source("def f(x: int) -> int:\n    return x", "x >= 0", "result == x")
+        ignores = check_staging("x >= 0", "x >= 0", "x >= 0", problem)
+        self.assertEqual(ignores.status, "fail")
+        self.assertIn("postcondition_ignores_result", ignores.detail["escape_hatches"])
+        tautology = check_staging("x >= 0", "x >= 0", "result == result", problem)
+        self.assertEqual(tautology.status, "fail")
+        self.assertTrue(tautology.detail["trivial_post"])
+        # Weak-but-meaningful posts stay accepted; independence is only a soft finding.
+        weak = check_staging("x >= 0", "x >= 0", "result >= 0", problem)
+        self.assertEqual(weak.status, "accepted")
+        self.assertIn("postcondition_result_independent", weak.detail["escape_hatches"])
+
 
 class ImportedSpecReviewTests(unittest.TestCase):
     def test_review_imported_spec_rejects_changed_precondition(self):
@@ -224,6 +248,21 @@ class EvaluationTests(unittest.TestCase):
         consistency = report["summary"]["extended_repair"]["consistency"]
         self.assertEqual(consistency["original"]["inconsistent"], 1)
         self.assertEqual(consistency["strengthened"]["consistent"], 1)
+
+    def test_benchmark_compares_llm_and_weakened_specs(self):
+        entries = corpus()
+        # One handwritten weak post and one bundled LLM-authored practical post.
+        report = benchmark(
+            [entries["absolute-2"], entries["shipping_fee-2"]],
+            Limits(program_size=3, predicate_size=5, timeout=4.0),
+        )
+        comparison = report["summary"]["extended_repair"]["spec_source_comparison"]
+        self.assertEqual(comparison["weakened"]["cases"], 1)
+        self.assertEqual(comparison["llm_generated"]["cases"], 1)
+        self.assertIn("consistency_rate", comparison["weakened"])
+        self.assertIn("consistency_rate", comparison["llm_generated"])
+        self.assertIsNotNone(comparison["llm_minus_weakened"])
+        self.assertIn("consistency_rate", comparison["llm_minus_weakened"])
 
 
 if __name__ == "__main__":

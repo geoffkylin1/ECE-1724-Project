@@ -8,6 +8,7 @@ give evidence that does not rely on a single CEGIS run.
 
 from __future__ import annotations
 
+import ast
 from dataclasses import asdict, dataclass, field
 
 import z3
@@ -261,9 +262,76 @@ def check_spec_to_code(problem: Problem, tests, limits=Limits()):
     })
 
 
+def _mentions_result(expression: str) -> bool:
+    try:
+        tree = ast.parse(expression, mode="eval")
+    except SyntaxError:
+        return "result" in expression
+    return any(isinstance(node, ast.Name) and node.id == "result" for node in ast.walk(tree))
+
+
+# Soft findings (e.g. result-independent weak posts) are listed in escape_hatches
+# but omitted from hard rejects; pin-down / uniqueness cover them.
+_HARD_ESCAPE_HATCHES = frozenset({
+    "postcondition_syntactic_escape",
+    "postcondition_literal_true",
+    "postcondition_ignores_result",
+    "postcondition_trivial",
+})
+
+
+def detect_escape_hatches(proposed_post: str, candidate: Problem | None = None, timeout_ms=500):
+    """Flag syntactic and semantic posts that evade meaningful constraints."""
+    findings = []
+    normalized = " ".join(proposed_post.strip().lower().split())
+    syntactic = {
+        "true", "(true)", "not false", "(not false)",
+        "result == result", "(result == result)",
+        "result != result",
+        "1 == 1", "0 == 0", "true or false", "false or true",
+    }
+    if normalized in syntactic or normalized.startswith("true or ") or normalized.endswith(" or true"):
+        findings.append("postcondition_syntactic_escape")
+    if normalized in {"true", "(true)"}:
+        findings.append("postcondition_literal_true")
+
+    if not _mentions_result(proposed_post):
+        findings.append("postcondition_ignores_result")
+
+    if candidate is None:
+        return findings
+
+    # Fully trivial: every legal input accepts every defined result.
+    solver = z3.Solver()
+    solver.set(timeout=timeout_ms)
+    solver.add(candidate.precondition.value, z3.Not(z3.And(
+        candidate.postcondition.defined, candidate.postcondition.value
+    )))
+    if solver.check() == z3.unsat:
+        findings.append("postcondition_trivial")
+
+    # Result-independent weak posts (soft): some legal input admits two accepted results.
+    other = z3.Const(f"{candidate.output.decl().name()}_alt", candidate.output.sort())
+    post_on = lambda value: z3.substitute(
+        z3.And(candidate.postcondition.defined, candidate.postcondition.value),
+        (candidate.output, value),
+    )
+    solver = z3.Solver()
+    solver.set(timeout=timeout_ms)
+    solver.add(
+        candidate.precondition.value,
+        post_on(candidate.output),
+        post_on(other),
+        candidate.output != other,
+    )
+    if solver.check() == z3.sat and "postcondition_trivial" not in findings:
+        findings.append("postcondition_result_independent")
+    return findings
+
+
 def check_staging(frozen_pre: str, proposed_pre: str, proposed_post: str,
                   problem: Problem | None = None, timeout_ms=500):
-    """Lightweight anti-cheat: freeze precondition; reject trivial posts."""
+    """Lightweight anti-cheat: freeze precondition; reject escape-hatch posts."""
     issues = []
     if proposed_pre.strip() != frozen_pre.strip():
         # allow Z3 equivalence if a problem is provided
@@ -280,7 +348,6 @@ def check_staging(frozen_pre: str, proposed_pre: str, proposed_post: str,
         if not equivalent:
             issues.append("precondition_not_frozen")
 
-    trivial = False
     try:
         candidate = Problem.from_source(
             problem.source if problem is not None else "def f() -> int:\n    return 0",
@@ -290,41 +357,17 @@ def check_staging(frozen_pre: str, proposed_pre: str, proposed_post: str,
     except InputError as exc:
         return CheckItem("staging", "fail", {"issues": [f"invalid_proposed_contract:{exc}"]})
 
-    if candidate is not None:
-        # post is trivial if every output is accepted for every legal input
-        solver = z3.Solver()
-        solver.set(timeout=timeout_ms)
-        solver.add(candidate.precondition.value, z3.Not(z3.And(
-            candidate.postcondition.defined, candidate.postcondition.value
-        )))
-        verdict = solver.check()
-        if verdict == z3.unsat:
-            trivial = True
-            issues.append("postcondition_trivial")
-        # post ignores result if uniqueness fails even against a free result variable with fixed inputs-only constraints
-        solver = z3.Solver()
-        solver.set(timeout=timeout_ms)
-        solver.add(
-            candidate.precondition.value,
-            candidate.postcondition.defined,
-            candidate.postcondition.value,
-            candidate.output != candidate.reference.value,
-        )
-        if solver.check() == z3.sat and "postcondition_trivial" not in issues:
-            # non-unique is allowed to be reported by other checks; staging only flags True-like posts
-            pass
+    escape_hatches = detect_escape_hatches(proposed_post, candidate, timeout_ms)
+    hard = [tag for tag in escape_hatches if tag in _HARD_ESCAPE_HATCHES]
+    issues.extend(hard)
 
-    # syntactic escape hatches
-    normalized = proposed_post.strip().lower()
-    if normalized in {"true", "(true)"}:
-        issues.append("postcondition_literal_true")
-        trivial = True
-
+    trivial = bool(hard)
     status = "accepted" if not issues else "fail"
     return CheckItem("staging", status, {
         "frozen_pre": frozen_pre,
         "proposed_pre": proposed_pre,
         "trivial_post": trivial,
+        "escape_hatches": escape_hatches,
         "issues": issues,
     })
 
