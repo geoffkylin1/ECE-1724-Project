@@ -11,11 +11,25 @@ python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
 python -m unittest discover -s tests -v
+```
 
-specaudit audit examples/absolute.json
-specaudit repair examples/absolute.json
-specaudit check examples/absolute.json
-specaudit consistency examples/absolute.json
+### Quick demo (absolute value)
+
+The bundled example uses a correct absolute-value function with a weak postcondition `result >= 0`. Add `--human` for a short plain-language summary (default output is still JSON for scripts).
+
+```sh
+specaudit audit examples/absolute.json --human
+specaudit repair examples/absolute.json --human
+```
+
+`audit` should report wrong programs such as `return 0` that still satisfy the weak contract.
+`repair` strengthens the postcondition so those alternatives are ruled out.
+
+Other useful commands:
+
+```sh
+specaudit check examples/absolute.json --human
+specaudit consistency examples/absolute.json --human
 specaudit consistency --case-id absolute-2
 ```
 
